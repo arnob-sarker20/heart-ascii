@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>ASCII Heart — I Love You</title>
+<style>
+  /* ============================================================
+     ASCII HEART — a heart drawn entirely from tiny characters.
+     One single file: HTML + CSS + JS. No libraries, no images,
+     no fonts to download. Save it, open it, host it anywhere
+     (GitHub Pages / Vercel / Netlify) and it just works.
+     ============================================================ */
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: #000;
+    color: #ffd6e0;
+    font-family: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);   /* never wider than the screen */
+    grid-template-rows: minmax(0, 1fr) auto; /* canvas on top, code below */
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  /* ---------- stage (the animation canvas) ---------- */
+  .stage { position: relative; min-height: 0; min-width: 0; overflow: hidden; background: #000; }
+  canvas#heart {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  .hud {
+    position: absolute; top: 10px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; gap: 12px;
+    font-size: 10.5px; line-height: 1.7; letter-spacing: .04em;
+    color: rgba(255, 150, 180, .75);
+    pointer-events: none; user-select: none;
+    text-shadow: 0 0 8px rgba(255, 46, 99, .55);
+    white-space: nowrap;
+  }
+  .hud b { color: #ffe3ec; font-weight: 600; }
+  .hud .right { text-align: right; }
+  .tap-hint {
+    position: absolute; left: 0; right: 0; bottom: 8px;
+    text-align: center; font-size: 10.5px; letter-spacing: .14em;
+    color: rgba(255, 150, 180, .45); pointer-events: none; user-select: none;
+    transition: opacity 1.2s ease;
+  }
+
+  /* ---------- code editor pane ---------- */
+  .editor {
+    min-width: 0;
+    height: clamp(205px, 37dvh, 325px);
+    background: #0b0b10;
+    border-top: 1px solid #2a0f1c;
+    display: flex; flex-direction: column;
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+  }
+  .editor-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px 6px 12px;
+    background: #101017; border-bottom: 1px solid #1d1d28;
+    font-size: 12px; color: #c9c9d6;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .dot.r { background: #ff5f57; } .dot.y { background: #febc2e; } .dot.g { background: #28c840; }
+  .fname { margin-left: 4px; color: #ffb3c8; }
+  .head-actions { margin-left: auto; display: flex; gap: 6px; }
+  .head-actions button {
+    font: inherit; font-size: 11.5px;
+    min-height: 36px; padding: 6px 12px;
+    color: #ffd6e0; background: #1c0a13;
+    border: 1px solid #4a1226; border-radius: 999px;
+    cursor: pointer;
+  }
+  .head-actions button:active { background: #57162e; }
+  .head-actions button:focus-visible { outline: 2px solid #ff2e63; outline-offset: 2px; }
+
+  .code {
+    flex: 1; overflow-y: auto; overflow-x: auto;
+    padding: 10px 0 16px;
+    font-size: 12.5px; line-height: 1.65;
+    scrollbar-width: thin; scrollbar-color: #4a1226 transparent;
+  }
+  .line {
+    display: flex; white-space: pre;
+    padding: 0 16px 0 0;
+    border-left: 3px solid transparent;
+    transition: background .45s ease, border-color .45s ease;
+    min-width: max-content;
+  }
+  .line .no {
+    width: 38px; flex: none; text-align: right; padding-right: 14px;
+    color: #4c4c5e; user-select: none;
+  }
+  /* the dark-red bar that follows the current scene, like the reel */
+  .line.active {
+    background: linear-gradient(90deg, rgba(139, 0, 24, .5), rgba(139, 0, 24, .14) 70%, transparent);
+    border-left-color: #ff2e63;
+  }
+  .k { color: #ff7aa2; }            /* keyword  */
+  .s { color: #ffd6a5; }            /* string   */
+  .n { color: #9be7c4; }            /* number   */
+  .c { color: #6d6d82; font-style: italic; } /* comment */
+  .f { color: #a5c8ff; }            /* function */
+
+  @media (max-width: 480px) {
+    .code { font-size: 11.5px; }
+    .fname { display: none; }
+    .hud { font-size: 9.5px; }
+    .editor-head { gap: 5px; padding: 6px 8px; }
+    .head-actions { gap: 5px; }
+    .head-actions button { font-size: 11px; padding: 6px 9px; }
+    .code { overflow-x: hidden; }
+    .line { min-width: 0; }
+    .line > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- ======= STAGE: everything here is drawn by JS on the canvas ======= -->
+  <section class="stage">
+    <canvas id="heart" role="img"
+      aria-label="Animation: the words I love you dissolve into a glowing heart made of tiny pink characters, surrounded by I love you written in many languages."></canvas>
+    <div class="hud" aria-hidden="true">
+      <div>
+        scene <b id="hudScene">phrase</b> · t=<b id="hudTime">0.0s</b><br>
+        glyphs <b id="hudGlyphs">0</b> · fps <b id="hudFps">–</b>
+      </div>
+      <div class="right">
+        ♥ ascii-heart.js<br>
+        heartbeat <b>72 bpm</b>
+      </div>
+    </div>
+    <div class="tap-hint" id="tapHint">TAP THE HEART ♥</div>
+  </section>
+
+  <!-- ======= CODE PANE: the highlight bar follows the scene ======= -->
+  <section class="editor" aria-label="The code behind the animation">
+    <div class="editor-head">
+      <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+      <span class="fname">ascii-heart.js</span>
+      <div class="head-actions">
+        <button id="btnPause" type="button" aria-label="Pause animation">❚❚ pause</button>
+        <button id="btnRestart" type="button" aria-label="Restart animation">↺ restart</button>
+        <button id="btnDownload" type="button" aria-label="Download this page as one HTML file">⬇ index.html</button>
+      </div>
+    </div>
+    <div class="code" id="codePane">
+      <div class="line"><span class="no">1</span><span class="c">// ascii-heart.js — a heart made only of characters ♥</span></div>
+      <div class="line"><span class="no">2</span><span><span class="k">const</span> scenes = [</span></div>
+      <div class="line" data-scene="phrase"><span class="no">3</span><span>  { name: <span class="s">"phrase"</span>, dur: <span class="n">3.2</span> },  <span class="c">// “I LOVE YOU” in giant letters</span></span></div>
+      <div class="line" data-scene="form"><span class="no">4</span><span>  { name: <span class="s">"form"</span>,   dur: <span class="n">3.6</span> },  <span class="c">// glyphs fly together into a heart</span></span></div>
+      <div class="line" data-scene="love"><span class="no">5</span><span>  { name: <span class="s">"love"</span>,   dur: <span class="n">12.0</span> }, <span class="c">// 30 languages type out around it</span></span></div>
+      <div class="line" data-scene="finale"><span class="no">6</span><span>  { name: <span class="s">"finale"</span>, dur: <span class="n">5.0</span> },  <span class="c">// glow wave + rising hearts</span></span></div>
+      <div class="line"><span class="no">7</span><span>];</span></div>
+      <div class="line"><span class="no">8</span><span> </span></div>
+      <div class="line" data-scene="phrase"><span class="no">9</span><span><span class="c">// 1 · draw the words off-screen, sample the pixels,</span></span></div>
+      <div class="line" data-scene="phrase"><span class="no">10</span><span><span class="c">//     every lit pixel becomes one tiny character</span></span></div>
+      <div class="line" data-scene="phrase"><span class="no">11</span><span><span class="k">const</span> phrasePts = <span class="f">sampleText</span>([<span class="s">"I"</span>, <span class="s">"LOVE"</span>, <span class="s">"YOU"</span>]);</span></div>
+      <div class="line" data-scene="form"><span class="no">12</span><span><span class="c">// 2 · the implicit heart curve — inside it, or not?</span></span></div>
+      <div class="line" data-scene="form"><span class="no">13</span><span><span class="k">const</span> inHeart = (x, y) =&gt;</span></div>
+      <div class="line" data-scene="form"><span class="no">14</span><span>  Math.<span class="f">pow</span>(x*x + y*y - <span class="n">1</span>, <span class="n">3</span>) - x*x*y*y*y &lt;= <span class="n">0</span>;</span></div>
+      <div class="line" data-scene="love"><span class="no">15</span><span><span class="c">// 3 · “Ti amo”, “Te amo”, “আমি তোমাকে ভালোবাসি”…</span></span></div>
+      <div class="line" data-scene="love"><span class="no">16</span><span>phrases.<span class="f">forEach</span>(typeOut);  <span class="f">heartbeat</span>(<span class="n">72</span>); <span class="c">// bpm</span></span></div>
+      <div class="line" data-scene="finale"><span class="no">17</span><span><span class="c">// 4 · one last sweep of light, hearts float up</span></span></div>
+      <div class="line" data-scene="finale"><span class="no">18</span><span>glowWave.<span class="f">sweep</span>();  hearts.<span class="f">rise</span>();</span></div>
+      <div class="line"><span class="no">19</span><span> </span></div>
+      <div class="line"><span class="no">20</span><span><span class="k">function</span> <span class="f">draw</span>(t) { <span class="c">// fade, don't clear → comet trails</span></span></div>
+      <div class="line"><span class="no">21</span><span>  ctx.fillStyle = <span class="s">"rgba(0,0,0,0.22)"</span>;</span></div>
+      <div class="line"><span class="no">22</span><span>  ctx.<span class="f">fillRect</span>(<span class="n">0</span>, <span class="n">0</span>, w, h);</span></div>
+      <div class="line"><span class="no">23</span><span>  particles.<span class="f">forEach</span>(p =&gt; p.<span class="f">drawGlyph</span>());</span></div>
+      <div class="line"><span class="no">24</span><span>  <span class="f">requestAnimationFrame</span>(draw);</span></div>
+      <div class="line"><span class="no">25</span><span>}</span></div>
+    </div>
+  </section>
+
+<script>
+"use strict";
+/* =====================================================================
+   ASCII HEART — how it works, in 4 ideas:
+
+   1. PARTICLES   ~2,000 tiny characters (♥ l o v e * + …). Each one
+                  always has a start point, a target point, a delay
+                  and a duration; between scenes it just gets a new
+                  target, so the same glyphs morph word → heart → word.
+   2. TEXT → POINTS   To form letters, we draw the words on a hidden
+                  canvas and keep every lit pixel as a target point.
+   3. HEART MATH  The heart silhouette comes from the implicit curve
+                  (x² + y² − 1)³ − x²y³ ≤ 0 — test a grid of points,
+                  keep the ones inside.
+   4. TRAILS      Instead of clearing the canvas we paint translucent
+                  black (alpha 0.22) each frame, so moving glyphs
+                  leave comet trails behind them.
+   ===================================================================== */
+
+const canvas = document.getElementById("heart");
+const ctx = canvas.getContext("2d");
+const stage = canvas.parentElement;
+
+/* ---------- the 4 scenes (seconds), looping forever: 23.8s total ---------- */
+const SCENES = [
+  { name: "phrase", dur: 3.2 },   // “I LOVE YOU” materialises, then dissolves
+  { name: "form",   dur: 3.6 },   // glyphs fly in and assemble the heart
+  { name: "love",   dur: 12.0 },  // centre text + 30 languages type out
+  { name: "finale", dur: 5.0 },   // glow wave, rising hearts, loop
+];
+const LOOP = SCENES.reduce((a, s) => a + s.dur, 0);
+
+/* “I love you” around the world — typed one by one in the love scene */
+const PHRASES = [
+  "আমি তোমাকে ভালোবাসি", "Ti amo", "Te amo", "Je t'aime", "Ich liebe dich",
+  "Eu te amo", "Seni seviyorum", "Wo ai ni 我爱你", "Aishiteru 愛してる",
+  "Saranghae 사랑해", "Ya tebya lyublyu", "Kocham cię", "Szeretlek",
+  "Miluji tě", "Te iubesc", "S'agapo σ'αγαπώ", "Mahal kita",
+  "Anh yêu em", "Saya cinta kamu", "Main tumse pyaar hai",
+  "Dostet daram دوستت دارم", "Uhibbuka أحبك", "Rak khun รักคุณ",
+  "Ik hou van jou", "Jag älskar dig", "Jeg elsker deg",
+  "Rakastan sinua", "Jeg elsker dig", "Ami tomake bhalobashi",
+  "Naan unnai kadhalikkiren",
+];
+
+const GLYPHS = "♥♥love*+xoxo<3·:;";           // characters the heart is built from
+const RAIN_GLYPHS = "♥love*+·01<3";           // falling character rain
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const smooth = v => { v = clamp01(v); return v * v * (3 - 2 * v); }; // smoothstep easing
+const pick = s => s[(Math.random() * s.length) | 0];
+
+/* pink palette: deep red → hot pink → pale pink → near white (32 cached steps) */
+const PALETTE = [];
+(function buildPalette() {
+  const stops = [[110,0,26],[196,10,52],[255,46,99],[255,122,162],[255,214,224],[255,244,247]];
+  for (let i = 0; i < 32; i++) {
+    const t = i / 31 * (stops.length - 1), a = stops[t | 0], b = stops[Math.min(stops.length - 1, (t | 0) + 1)], f = t - (t | 0);
+    PALETTE.push("rgb(" + a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(",") + ")");
+  }
+})();
+const colour = brightness => PALETTE[Math.max(0, Math.min(31, (brightness * 31) | 0))];
+
+/* ---------- geometry: rebuilt on resize ---------- */
+let W = 0, H = 0, CX = 0, CY = 0, particles = [], rain = [], slots = [];
+let phrasePts = [], centrePts = [];
+
+function shuffled(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+/* IDEA 2 — draw text off-screen, sample lit pixels as target points */
+function sampleText(lines, fontPx, step) {
+  const c = document.createElement("canvas");
+  c.width = Math.ceil(W); c.height = Math.ceil(H);
+  const g = c.getContext("2d");
+  g.font = "900 " + fontPx + "px Arial, Helvetica, sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#fff";
+  const lineH = fontPx * 1.04, top = CY - lineH * (lines.length - 1) / 2;
+  lines.forEach((line, i) => g.fillText(line, CX, top + i * lineH));
+  const data = g.getImageData(0, 0, c.width, c.height).data, pts = [];
+  for (let y = 0; y < c.height; y += step)
+    for (let x = 0; x < c.width; x += step)
+      if (data[(y * c.width + x) * 4 + 3] > 128) pts.push({ x, y });
+  return shuffled(pts);
+}
+
+/* IDEA 3 — heart points from the implicit equation (x²+y²−1)³ − x²y³ ≤ 0 */
+function heartPoints(count) {
+  const S = Math.min(W * 0.415, H * 0.40);       // heart scale in px
+  const step = Math.sqrt(3.3 / count);           // grid step → ≈ count points
+  const pts = [];
+  for (let y = -1.08; y <= 1.28; y += step)
+    for (let x = -1.28; x <= 1.28; x += step) {
+      const f = Math.pow(x * x + y * y - 1, 3) - x * x * y * y * y;
+      if (f <= 0) pts.push({
+        x: CX + (x + rand(-.5, .5) * step) * S,
+        y: CY - 0.10 * S - (y + rand(-.5, .5) * step) * S,
+        edge: clamp01(1 + f * 2.4),              // 1 near the rim → brighter
+      });
+    }
+  return shuffled(pts);
+}
+
+/* where each language phrase sits: long ones top/bottom, short ones at the sides */
+function phraseSlots() {
+  const list = [];
+  [0.095, 0.15].forEach(fy => list.push({ x: CX, y: H * fy, align: "center", long: true }));
+  [0.88, 0.935].forEach(fy => list.push({ x: CX, y: H * fy, align: "center", long: true }));
+  for (let i = 0; i < 13; i++) {
+    const y = H * (0.20 + i * 0.05);
+    list.push({ x: 12, y, align: "left" });
+    list.push({ x: W - 12, y: y + H * 0.027, align: "right" });
+  }
+  const sorted = [...PHRASES].sort((a, b) => b.length - a.length);
+  const longSlots = list.filter(s => s.long), sideSlots = shuffled(list.filter(s => !s.long));
+  const out = [];
+  sorted.forEach((text, i) => {
+    const slot = i < longSlots.length ? longSlots[i] : sideSlots[i - longSlots.length];
+    if (slot) out.push({ text, ...slot, order: i });
+  });
+  return out.sort((a, b) => a.order - b.order);   // longest (Bangla) types first
+}
+
+function build() {
+  const rect = stage.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  W = rect.width; H = rect.height; CX = W / 2; CY = H / 2;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+
+  const N = Math.round(Math.max(1850, Math.min(3000, W * H / 200)));
+  phrasePts = sampleText(["I", "LOVE", "YOU"], Math.min(W / 3.3, H / 3.5), 4);
+  centrePts = sampleText(["I love", "you"], Math.min(W / 5.4, H / 5.6), 3);
+  const heartPts = heartPoints(N);
+  slots = phraseSlots();
+
+  const old = particles;
+  particles = [];
+  for (let i = 0; i < N; i++) {
+    const hp = heartPts[i % heartPts.length];
+    const prev = old[i];
+    particles.push({
+      x: prev ? prev.x : rand(0, W), y: prev ? prev.y : rand(0, H),
+      sx: 0, sy: 0, tx: hp.x, ty: hp.y, delay: 0, dur: 1,
+      arcX: 0, arcY: 0, phase: rand(0, Math.PI * 2),
+      char: pick(GLYPHS), seed: Math.random(),
+      size: 7 + ((Math.random() * 3) | 0) * 2,          // 7 / 9 / 11 px
+      heartX: hp.x, heartY: hp.y, edge: hp.edge, centre: false,
+    });
+  }
+  /* the glyphs nearest the middle become the white “I love you” inside */
+  [...particles].sort((a, b) =>
+    ((a.heartX - CX) ** 2 + (a.heartY - CY) ** 2) - ((b.heartX - CX) ** 2 + (b.heartY - CY) ** 2)
+  ).slice(0, Math.min(centrePts.length, Math.round(N * 0.34)))
+   .forEach((p, i) => { p.centre = true; p.centrePt = centrePts[i]; p.size = 10; });
+
+  rain = Array.from({ length: Math.round(W / 9) }, () => ({
+    x: rand(0, W), y: rand(-H, H), v: rand(14, 46),
+    char: pick(RAIN_GLYPHS), alpha: rand(.12, .4),
+  }));
+}
+
+/* send every particle to a new target, with stagger + a curved flight path */
+function retarget(getTarget, delayFn, dur) {
+  particles.forEach((p, i) => {
+    const t = getTarget(p, i);
+    p.sx = p.x; p.sy = p.y; p.tx = t.x; p.ty = t.y;
+    p.delay = delayFn(p, i); p.dur = dur * rand(.8, 1.2);
+    const dx = p.tx - p.sx, dy = p.ty - p.sy, len = Math.hypot(dx, dy) || 1;
+    const bend = rand(-.12, .12) * Math.min(len, 220);   // arc sideways mid-flight
+    p.arcX = -dy / len * bend; p.arcY = dx / len * bend;
+  });
+}
+
+let currentScene = -1;
+function enterScene(index, first) {
+  currentScene = index;
+  const name = SCENES[index].name;
+  if (name === "phrase") {
+    if (first) particles.forEach(p => { p.x = rand(0, W); p.y = rand(0, H); });
+    retarget((p, i) => phrasePts[i % phrasePts.length],
+             p => (p.tx / W) * 0.28 + Math.random() * 0.18, 0.85);
+  } else if (name === "form") {
+    retarget(p => ({ x: p.heartX, y: p.heartY }),
+             () => Math.random() * 0.55, 1.45);         // comet flight into the heart
+  } else if (name === "love") {
+    retarget(p => p.centre ? p.centrePt : { x: p.heartX, y: p.heartY },
+             p => p.centre ? 0.7 + Math.random() * 0.8 : Math.random() * 0.3, 1.3);
+  } else { /* finale: centre glyphs melt back into the heart */
+    retarget(p => ({ x: p.heartX, y: p.heartY }),
+             () => Math.random() * 0.6, 1.4);
+  }
+  /* move the editor's highlight bar to this scene's lines */
+  document.querySelectorAll(".line[data-scene]").forEach(el =>
+    el.classList.toggle("active", el.dataset.scene === name));
+  document.getElementById("hudScene").textContent = name;
+  const firstActive = document.querySelector(".line.active");
+  if (firstActive) {
+    const pane = document.getElementById("codePane");
+    pane.scrollTo({ top: Math.max(0, firstActive.offsetTop - pane.offsetTop - pane.clientHeight * 0.3), behavior: "smooth" });
+  }
+}
+
+/* 72 bpm heartbeat: a strong “lub” and a softer “dub” every 0.833s */
+function heartbeat(t) {
+  const ph = (t * 72 / 60) % 1;
+  return Math.exp(-Math.pow(ph / 0.09, 2)) + 0.55 * Math.exp(-Math.pow((ph - 0.22) / 0.08, 2));
+}
+
+/* ---------- rising hearts (finale + whenever you tap) ---------- */
+let risers = [];
+function spawnHearts(x, y, n) {
+  for (let i = 0; i < n; i++) risers.push({
+    x: x + rand(-46, 46), y: y + rand(-8, 14),
+    vy: rand(26, 62), sway: rand(0, Math.PI * 2),
+    size: rand(9, 20), life: 0, ttl: rand(2.2, 3.6),
+  });
+}
+canvas.addEventListener("pointerdown", e => {
+  const r = canvas.getBoundingClientRect();
+  spawnHearts(e.clientX - r.left, e.clientY - r.top, 14);
+  document.getElementById("tapHint").style.opacity = "0";
+});
+
+/* ---------- main loop ---------- */
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+let startAt = performance.now(), pausedAt = null, pauseTotal = 0;
+let lastFrame = performance.now(), fps = 60, hudAt = 0, finaleSpawnAt = 0;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastFrame) / 1000); lastFrame = now;
+  fps = fps * 0.95 + (1 / Math.max(dt, 1e-4)) * 0.05;
+
+  const elapsed = ((pausedAt || now) - startAt - pauseTotal) / 1000;
+  const loopT = elapsed % LOOP;
+  let acc = 0, sceneIdx = 0, sceneT = loopT;
+  for (let i = 0; i < SCENES.length; i++) {
+    if (loopT < acc + SCENES[i].dur) { sceneIdx = i; sceneT = loopT - acc; break; }
+    acc += SCENES[i].dur;
+  }
+  if (sceneIdx !== currentScene) enterScene(sceneIdx, false);
+  const scene = SCENES[sceneIdx].name;
+  const beat = heartbeat(elapsed);
+  const heartScale = scene === "phrase" ? 1
+    : 1 + 0.038 * beat * smooth(sceneT / 1.6 + (scene === "form" ? 0 : 1));
+
+  /* IDEA 4 — translucent black instead of clear = comet trails */
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = "lighter";            // additive glow
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+
+  /* sparse falling character rain around the heart */
+  ctx.font = "11px ui-monospace, Consolas, monospace";
+  const rainFade = scene === "phrase" ? 0.35 : 1;
+  rain.forEach(d => {
+    d.y += d.v * dt;
+    if (d.y > H + 12) { d.y = -12; d.x = rand(0, W); d.char = pick(RAIN_GLYPHS); }
+    ctx.globalAlpha = d.alpha * rainFade;
+    ctx.fillStyle = "#ff5c8a";
+    ctx.fillText(d.char, d.x, d.y);
+  });
+
+  /* finale glow wave sweeping left → right through the heart */
+  const waveX = scene === "finale" ? ((sceneT / 2.4) % 1) * (W * 1.3) - W * 0.15 : -9999;
+
+  /* the glyphs themselves */
+  let fontSize = 0;
+  particles.forEach(p => {
+    const t = smooth((sceneT - p.delay) / p.dur);
+    const arc = Math.sin(Math.PI * t);
+    let x = p.sx + (p.tx - p.sx) * t + p.arcX * arc;
+    let y = p.sy + (p.ty - p.sy) * t + p.arcY * arc;
+    x += Math.sin(elapsed * 1.7 + p.phase) * 1.3;      // gentle idle shimmer
+    y += Math.cos(elapsed * 1.4 + p.phase) * 1.3;
+    if (heartScale !== 1) {                            // pulse around the centre
+      x = CX + (x - CX) * heartScale;
+      y = CY + (y - CY) * heartScale;
+    }
+    if (scene === "phrase" && sceneT > 2.55) {         // dissolve at the end
+      const d = (sceneT - 2.55) / 0.65;
+      x += (x - CX) * d * 0.07; y += (y - CY) * d * 0.07 - d * 12;
+    }
+    p.x = x; p.y = y;
+    if (Math.random() < 0.002) p.char = pick(GLYPHS);  // occasional flicker
+
+    let bright = 0.04 + p.seed * 0.40 + p.edge * 0.30 + beat * 0.08;
+    if (scene === "love" || scene === "finale") bright += 0.10;
+    if (scene === "finale") bright += 0.55 * Math.exp(-Math.pow((x - waveX) / (W * 0.16), 2));
+    let alpha = 0.42 + p.seed * 0.48;
+    if (scene === "phrase") alpha *= smooth(sceneT / 0.5) * (sceneT > 2.55 ? 1 - (sceneT - 2.55) / 0.65 * 0.75 : 1);
+    if (p.centre && scene === "love") { bright = 0.92 + beat * 0.08; alpha = 1; }
+
+    if (p.size !== fontSize) { fontSize = p.size; ctx.font = "700 " + fontSize + "px ui-monospace, Consolas, monospace"; }
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.fillStyle = colour(bright);
+    ctx.fillText(p.char, x, y);
+    if (p.edge > 0.82 && scene !== "phrase") ctx.fillText(p.char, x, y); // rim glow
+  });
+
+  /* “I love you” in 30 languages, typing out one by one */
+  if (scene === "love" || scene === "finale") {
+    const fade = scene === "finale" ? Math.max(0, 1 - sceneT / 1.6) : 1;
+    ctx.font = "700 11.5px ui-monospace, Consolas, monospace";
+    ctx.shadowColor = "rgba(255,46,99,0.9)"; ctx.shadowBlur = 9;
+    ctx.fillStyle = "#ffb3c8";
+    slots.forEach((s, i) => {
+      const start = 0.9 + i * 0.30;                    // one phrase every 0.3s
+      const local = scene === "love" ? sceneT - start : 99;
+      if (local < 0) return;
+      const chars = Math.min(s.text.length, Math.floor(local / 0.045));
+      if (chars <= 0) return;
+      const shown = s.text.slice(0, chars) + (chars < s.text.length ? "▌" : "");
+      ctx.globalAlpha = 0.92 * fade;
+      ctx.textAlign = s.align;
+      ctx.fillText(shown, s.x, s.y);
+    });
+    ctx.shadowBlur = 0; ctx.textAlign = "center";
+  }
+
+  /* rising hearts */
+  if (scene === "finale" && now > finaleSpawnAt) {
+    finaleSpawnAt = now + 260;
+    spawnHearts(CX + rand(-W * 0.3, W * 0.3), CY + H * 0.34, 2);
+  }
+  risers = risers.filter(r => (r.life += dt) < r.ttl);
+  risers.forEach(r => {
+    r.y -= r.vy * dt; r.x += Math.sin(elapsed * 2.2 + r.sway) * 0.5;
+    ctx.globalAlpha = Math.sin(Math.PI * r.life / r.ttl) * 0.95;
+    ctx.font = r.size + "px ui-monospace, monospace";
+    ctx.fillStyle = "#ff7aa2";
+    ctx.fillText("♥", r.x, r.y);
+  });
+  ctx.globalAlpha = 1;
+
+  /* HUD counters, refreshed a few times a second */
+  if (now - hudAt > 240) {
+    hudAt = now;
+    document.getElementById("hudTime").textContent = loopT.toFixed(1) + "s / " + LOOP.toFixed(1) + "s";
+    document.getElementById("hudGlyphs").textContent = particles.length.toLocaleString();
+    document.getElementById("hudFps").textContent = Math.round(fps);
+  }
+}
+
+/* ---------- controls ---------- */
+const btnPause = document.getElementById("btnPause");
+btnPause.addEventListener("click", () => {
+  if (pausedAt) { pauseTotal += performance.now() - pausedAt; pausedAt = null; btnPause.textContent = "❚❚ pause"; }
+  else { pausedAt = performance.now(); btnPause.textContent = "▶ play"; }
+});
+document.getElementById("btnRestart").addEventListener("click", () => {
+  startAt = performance.now(); pauseTotal = 0; pausedAt = null;
+  btnPause.textContent = "❚❚ pause"; currentScene = -1;
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+});
+/* download this very page as one self-contained index.html to host yourself */
+document.getElementById("btnDownload").addEventListener("click", () => {
+  const html = "<!doctype html>\n" + document.documentElement.outerHTML;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  a.download = "index.html";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+});
+
+/* ---------- go ---------- */
+build();
+enterScene(0, true);
+if (reducedMotion) {
+  /* calm static heart for people who prefer reduced motion */
+  startAt = performance.now() - (3.2 + 3.6 + 6) * 1000;  // jump into the love scene
+  pausedAt = performance.now();
+  btnPause.textContent = "▶ play";
+  requestAnimationFrame(frame);
+} else {
+  requestAnimationFrame(frame);
+}
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { build(); const s = currentScene; currentScene = -1; enterScene(s < 0 ? 0 : s, false); }, 180);
+});
+</script>
+</body>
+</html>

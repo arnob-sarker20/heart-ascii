@@ -22,6 +22,18 @@
                   “I love / you”
        18.8–23.8s finale glow, rising mini-hearts, then a hard
                   cut back to black and the loop restarts
+
+     Built to stay smooth on a slow phone:
+       · scene time comes from the wall clock (performance.now),
+         never from counting frames, so even at a few fps the
+         23.8s loop advances in real time and cannot crawl
+       · every glyph is a pre-rendered sprite (one atlas canvas),
+         blitted with drawImage — no per-frame fillText, font
+         switching or shadowBlur on ~1,400 glyphs
+       · devicePixelRatio is capped (1.5 on phones) and drops
+         further automatically if frames run long
+       · a watchdog restarts the frame loop if it ever stalls,
+         and returning from the background resumes cleanly
      ============================================================ */
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -71,9 +83,11 @@
       filled, burgundy at the point, magenta up top, pale sparkle
       highlights on the lobes, bright rim along the top edge.
    4. A FIXED TIMELINE  Everything is a pure function of t in
-      [0, 23.8s) — scenes, phrase typing, pulse, rain — so the loop
-      hard-cuts back to black exactly like the reel, and a resize
-      never restarts the show.
+      [0, 23.8s) — scenes, phrase typing, pulse, rain — and t comes
+      from the wall clock, so the loop hard-cuts back to black
+      exactly like the reel, a resize never restarts the show, and
+      a slow phone shows fewer frames of the same real-time loop
+      instead of the whole show slowing down or freezing.
    ===================================================================== */
 
 const canvas = document.getElementById("heart");
@@ -110,6 +124,54 @@ const PALETTE = [];
   }
 })();
 const colour = b => PALETTE[clamp(Math.round(b * 47), 0, 47)];
+
+/* ---------- glyph sprites: drawn once, blitted every frame ----------
+   fillText for ~1,400 glyphs (with font switches and ♥ falling back
+   to another font) is what made low-end phones crawl. Instead every
+   character in every palette colour is pre-rendered into one atlas;
+   a frame is then just drawImage calls, which phone GPUs do fast. */
+const SPRITE_CHARS = "♥o•01*+·x✦";
+const SPRITE_CELL = 36, SPRITE_FONT = 26;
+const spriteIndex = {};
+for (let i = 0; i < SPRITE_CHARS.length; i++) spriteIndex[SPRITE_CHARS[i]] = i;
+const atlas = document.createElement("canvas");
+atlas.width = SPRITE_CHARS.length * SPRITE_CELL;
+atlas.height = PALETTE.length * SPRITE_CELL;
+(function buildAtlas() {
+  const g = atlas.getContext("2d");
+  g.font = "700 " + SPRITE_FONT + "px ui-monospace, Consolas, monospace";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (let row = 0; row < PALETTE.length; row++) {
+    g.fillStyle = PALETTE[row];
+    for (let col = 0; col < SPRITE_CHARS.length; col++)
+      g.fillText(SPRITE_CHARS[col],
+        col * SPRITE_CELL + SPRITE_CELL / 2,
+        row * SPRITE_CELL + SPRITE_CELL / 2 + 1);
+  }
+})();
+/* draw one glyph sprite: charIdx into SPRITE_CHARS, bright 0…1,
+   size = the font size it should look like */
+function drawGlyph(charIdx, bright, x, y, size, alpha) {
+  const row = clamp(Math.round(bright * 47), 0, 47);
+  const box = size * (SPRITE_CELL / SPRITE_FONT);
+  ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+  ctx.drawImage(atlas,
+    charIdx * SPRITE_CELL, row * SPRITE_CELL, SPRITE_CELL, SPRITE_CELL,
+    x - box / 2, y - box / 2, box, box);
+}
+
+/* the soft halo, pre-rendered once instead of a fresh radial
+   gradient + additive full-screen fill every frame */
+const glowSprite = document.createElement("canvas");
+glowSprite.width = glowSprite.height = 256;
+(function buildGlow() {
+  const g = glowSprite.getContext("2d");
+  const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, "rgba(255,45,105,1)");
+  grad.addColorStop(1, "rgba(255,45,105,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
+})();
 
 /* ---------- the phrase ring: fixed slots inside the heart ----------
    u/v are heart-relative: u −0.5…0.5 across the heart's width,
@@ -182,6 +244,26 @@ let builtW = 0, builtH = 0;
 let particles = [], centrePts = [], decodeRain = [], sideRain = [];
 let sparkles = [], miniHearts = [], phraseFont = 11;
 
+/* adaptive quality: 0 full · 1 lighter (lower DPR, no flight trails,
+   sparser rain) · 2 lightest (DPR 1, no halo, no side rain).
+   Steps down automatically if frames run long; the scenes, timing
+   and phrases never change, only how much decoration is drawn. */
+let qualityTier =
+  (navigator.deviceMemory && navigator.deviceMemory <= 3) ? 1 : 0;
+
+function applyCanvasSize() {
+  /* cap DPR: a full-screen canvas at DPR 3 is ~3.4M pixels to fill
+     every frame — the single biggest cost on a phone. 1.5 still
+     looks crisp for tiny glyphs. */
+  const cap = qualityTier === 2 ? 1
+            : qualityTier === 1 ? 1.25
+            : (W < 640 ? 1.5 : 2);
+  const dpr = Math.min(cap, window.devicePixelRatio || 1);
+  canvas.width = Math.max(1, Math.round(W * dpr));
+  canvas.height = Math.max(1, Math.round(H * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
 const TEXT_FONT = '"Arial Rounded MT Bold","Helvetica Rounded","Arial Black",Arial,sans-serif';
 
 /* draw words off-screen, sample the lit pixels on a grid as glyph spots */
@@ -239,15 +321,13 @@ function heartSpots(rand) {
 function build() {
   const rand = mulberry32(20261214);
   const rect = stage.getBoundingClientRect();
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  W = rect.width; H = rect.height; CX = W / 2;
+  W = Math.max(1, rect.width); H = Math.max(1, rect.height); CX = W / 2;
   builtW = W; builtH = H;
   /* heart ≈ 85% of frame width (height-capped on wide screens),
      centred a touch above middle, as in the reel's animation area */
   heartW = Math.min(W * 0.85, H * 0.88);
   heartCY = H * 0.48;
-  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  applyCanvasSize();
 
   const spots = heartSpots(rand);
   const N = spots.length;
@@ -267,7 +347,7 @@ function build() {
      { text: "you",    y: heartCY - heartH * 0.02 + centreFont * 0.52 }],
     centreFont, Math.max(2.6, heartW / 105)
   ).map(p => ({ x: p.x, y: p.y, seed: rand(),
-                char: GLYPHS[(rand() * GLYPHS.length) | 0],
+                charIdx: spriteIndex[GLYPHS[(rand() * GLYPHS.length) | 0]],
                 size: Math.max(5, Math.min(8, heartW * 0.020)) }));
 
   /* pair glyphs to word spots by angle, so the dissolve flows outward
@@ -293,38 +373,52 @@ function build() {
     /* curved flight: bow outward and downward mid-way */
     const mx = (tx + hp.x) / 2, my = (ty + hp.y) / 2;
     const ox = mx - CX, oy = my - textCY, ol = Math.hypot(ox, oy) || 1;
+    const seed = rand();
+    /* brightness pieces, precomputed once so a frame is a few
+       multiplies per glyph instead of pow/exp calls */
+    const base = lerp(0.62, 0.23, Math.pow(ny, 0.85))
+               + lobe * 0.22 + hp.edge * (1 - ny) * 0.16 + seed * 0.08;
     return {
       tx, ty, line: tp.line,
       reveal: tp.line === 0
         ? 0.04 + clamp01((ty - (lineYs[0] - fontPx * 0.42)) / (fontPx * 0.84)) * 0.29
         : 0.38 + clamp01((ty - (lineYs[1] - fontPx * 0.42)) / (fontPx * 0.84)) * 0.29,
-      hx: hp.x, hy: hp.y, edge: hp.edge, ny, lobe,
-      centreDim: Math.exp(-(dx * dx + dy * dy)),
+      hx: hp.x, hy: hp.y, edge: hp.edge,
       delay, dur: 0.68 + rand() * 0.14,
       cx: mx + ox / ol * heartW * 0.10, cy: my + oy / ol * heartW * 0.06 + heartH * 0.07,
-      seed: rand(), phase: rand() * Math.PI * 2,
-      char: GLYPHS[(rand() * GLYPHS.length) | 0],
+      seed, phase: rand() * Math.PI * 2,
+      charIdx: spriteIndex[GLYPHS[(rand() * GLYPHS.length) | 0]],
       heartSize: Math.max(6, Math.round(hp.stepPx * 1.28 * (0.88 + rand() * 0.24))),
       textSize: Math.max(8, Math.min(12, heartW * 0.030)) * (0.88 + rand() * 0.24),
+      brightArrival: lerp(0.88, 0.27, Math.pow(ny, 0.6)) + seed * 0.06,
+      brightMid: base * 0.42 + lobe * 0.30,
+      brightBase: base,
+      dimCoeff: 0.30 * (1 - hp.edge) + 0.35 * Math.exp(-(dx * dx + dy * dy)),
+      finaleCoeff: 0.08 + hp.edge * 0.38 + lobe * 0.20,
     };
   });
 
   phraseFont = clamp(heartW * 0.0285, 8.5, 15);
 
-  /* decode rain: full-width columns pouring from the top at t=0 */
+  const rainChars = () => Array.from({ length: 20 },
+    () => spriteIndex[RAIN_GLYPHS[(rand() * RAIN_GLYPHS.length) | 0]]);
+
+  /* decode rain: full-width columns pouring from the top at t=0
+     (column count capped so wide screens don't multiply the work) */
   decodeRain = [];
-  for (let x = 6; x < W; x += 13) decodeRain.push({
+  const decodeStep = Math.max(13, W / 40);
+  for (let x = 6; x < W; x += decodeStep) decodeRain.push({
     x: x + rand() * 6, delay: rand() * 0.16, speed: H * (1.05 + rand() * 0.85),
-    trail: 10 + (rand() * 9 | 0), seed: rand(),
-    chars: Array.from({ length: 20 }, () => RAIN_GLYPHS[(rand() * RAIN_GLYPHS.length) | 0]),
+    trail: 10 + (rand() * 9 | 0), seed: rand(), chars: rainChars(),
   });
 
   /* side rain: thin dark-red columns in the margins, from ~3.3s on */
   sideRain = [];
-  for (let x = 8; x < W; x += 15) sideRain.push({
+  const sideStep = Math.max(15, W / 36);
+  for (let x = 8; x < W; x += sideStep) sideRain.push({
     x: x + rand() * 7, offset: rand() * (H + 160), speed: 55 + rand() * 95,
     trail: 5 + (rand() * 5 | 0), alpha: 0.15 + rand() * 0.22, seed: rand(),
-    chars: Array.from({ length: 10 }, () => RAIN_GLYPHS[(rand() * RAIN_GLYPHS.length) | 0]),
+    chars: rainChars(),
   });
 
   /* white sparkles on the lobes (formation + finale) */
@@ -355,79 +449,76 @@ function heartbeat(t) {
   return Math.exp(-Math.pow(ph / 0.09, 2)) + 0.55 * Math.exp(-Math.pow((ph - 0.22) / 0.08, 2));
 }
 
-/* where a glyph is at time t (pulse scale applied to heart positions) */
+/* where a glyph is at time t (pulse scale applied to heart positions).
+   Writes into a shared scratch object — no per-glyph allocation. */
+const posScratch = { x: 0, y: 0, u: 0 };
 function glyphPos(p, t, scale) {
-  if (t < 2.3) return { x: p.tx, y: p.ty, u: 0 };
+  if (t < 2.3) { posScratch.x = p.tx; posScratch.y = p.ty; posScratch.u = 0; return posScratch; }
   const u = clamp01((t - 2.3 - p.delay) / p.dur);
-  if (u <= 0) return { x: p.tx, y: p.ty, u: 0 };
+  if (u <= 0) { posScratch.x = p.tx; posScratch.y = p.ty; posScratch.u = 0; return posScratch; }
   const hx = CX + (p.hx - CX) * scale, hy = heartCY + (p.hy - heartCY) * scale;
-  if (u >= 1) return { x: hx, y: hy, u: 1 };
+  if (u >= 1) { posScratch.x = hx; posScratch.y = hy; posScratch.u = 1; return posScratch; }
   const e = easeOut(u), a = 1 - e;                 // quadratic bézier flight
-  return {
-    x: a * a * p.tx + 2 * a * e * p.cx + e * e * hx,
-    y: a * a * p.ty + 2 * a * e * p.cy + e * e * hy,
-    u,
-  };
+  posScratch.x = a * a * p.tx + 2 * a * e * p.cx + e * e * hx;
+  posScratch.y = a * a * p.ty + 2 * a * e * p.cy + e * e * hy;
+  posScratch.u = u;
+  return posScratch;
 }
 
-/* heart brightness: pale lobes / dark point on arrival → dim burgundy
-   → saturated magenta, darker behind the central words, finale rim */
-function heartBright(p, t, beat, finale) {
-  const base = lerp(0.62, 0.23, Math.pow(p.ny, 0.85))
-             + p.lobe * 0.22 + p.edge * (1 - p.ny) * 0.16 + p.seed * 0.08;
-  const arrival = lerp(0.88, 0.27, Math.pow(p.ny, 0.6)) + p.seed * 0.06;
-  let b = lerp(arrival, base * 0.42 + p.lobe * 0.30, smooth((t - 3.83) / 0.55));
-  b = lerp(b, base, smooth((t - 4.35) / 2.45));
-  /* interior darkens behind the phrases and central words, rim stays lit */
-  const dim = 0.55 * smooth((t - 6.8) / 1.4) + 0.45 * smooth((t - 9.5) / 0.8);
-  b *= 1 - dim * (0.30 * (1 - p.edge) + 0.35 * p.centreDim);
-  b += 0.06 * beat * smooth((t - 3.3) / 0.8);
-  b += finale * (0.08 + p.edge * 0.38 + p.lobe * 0.20);
-  return b;
+/* heart brightness from the precomputed pieces + per-frame scalars:
+   pale lobes / dark point on arrival → dim burgundy → saturated
+   magenta, darker behind the central words, finale rim */
+function heartBright(p, s) {
+  let b = lerp(lerp(p.brightArrival, p.brightMid, s.toMid), p.brightBase, s.toBase);
+  b *= 1 - s.dim * p.dimCoeff;
+  return b + s.beatAdd + s.finale * p.finaleCoeff;
 }
 
 function drawDecodeRain(t) {
   if (t > 1.9) return;
   const thin = t < 0.7 ? 1 : 1 - smooth((t - 0.7) / 1.0);   // rain thins out
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.font = "10px ui-monospace, Consolas, monospace";
-  decodeRain.forEach(col => {
-    if (col.seed > thin) return;
+  const kStep = qualityTier === 0 ? 1 : 2;                  // sparser when light
+  for (let c = 0; c < decodeRain.length; c++) {
+    const col = decodeRain[c];
+    if (col.seed > thin) continue;
     const headY = col.speed * Math.max(0, t - col.delay);
-    for (let k = 0; k < col.trail; k++) {
+    const shift = (t * 14 + col.seed * 20) | 0;
+    for (let k = 0; k < col.trail; k += kStep) {
       const y = headY - k * 11;
       if (y < -12 || y > H + 12) continue;
-      ctx.globalAlpha = (1 - k / col.trail) * 0.75 * Math.min(1, thin + 0.25);
-      ctx.fillStyle = k === 0 ? colour(0.72) : colour(0.42 - k * 0.02);
-      ctx.fillText(col.chars[(k + ((t * 14 + col.seed * 20) | 0)) % col.chars.length], col.x, y);
+      drawGlyph(col.chars[(k + shift) % col.chars.length],
+        k === 0 ? 0.72 : 0.42 - k * 0.02, col.x, y, 10,
+        (1 - k / col.trail) * 0.75 * Math.min(1, thin + 0.25));
     }
-  });
+  }
   ctx.globalAlpha = 1;
 }
 
 function drawSideRain(t) {
-  if (t < 3.2) return;
+  if (t < 3.2 || qualityTier === 2) return;
   const fade = smooth((t - 3.2) / 0.8);
   const heartLeft = CX - heartW / 2 - 4, heartRight = CX + heartW / 2 + 4;
   const heartTop = heartCY - heartH / 2 - 14;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.font = "10px ui-monospace, Consolas, monospace";
-  sideRain.forEach(col => {
+  const kStep = qualityTier === 0 ? 1 : 2;
+  for (let c = 0; c < sideRain.length; c++) {
+    const col = sideRain[c];
     const inMargin = col.x < heartLeft || col.x > heartRight;
     const headY = ((col.offset + col.speed * (t - 3.2)) % (H + 160)) - 80;
-    for (let k = 0; k < col.trail; k++) {
+    const shift = (t * 8 + col.seed * 10) | 0;
+    for (let k = 0; k < col.trail; k += kStep) {
       const y = headY - k * 10;
       if (y < -12 || y > H + 12) continue;
       if (!inMargin && y >= heartTop) continue;      // sparse across the top only
-      ctx.globalAlpha = col.alpha * (1 - k / col.trail) * fade * (inMargin ? 1 : 0.5);
-      ctx.fillStyle = colour(0.34);
-      ctx.fillText(col.chars[(k + ((t * 8 + col.seed * 10) | 0)) % col.chars.length], col.x, y);
+      drawGlyph(col.chars[(k + shift) % col.chars.length], 0.34, col.x, y, 10,
+        col.alpha * (1 - k / col.trail) * fade * (inMargin ? 1 : 0.5));
     }
-  });
+  }
   ctx.globalAlpha = 1;
 }
 
-/* the phrase ring, typing character-by-character with a “_” cursor */
+/* the phrase ring, typing character-by-character with a “_” cursor.
+   A dark offset copy replaces shadowBlur (notoriously slow on
+   Android) for the same readable glow. */
 function drawPhrases(t, scale, finale) {
   const current = {};
   for (const [start, phrase, slot] of SCHEDULE)
@@ -435,7 +526,6 @@ function drawPhrases(t, scale, finale) {
   let filled = 0;
   ctx.font = "600 " + phraseFont + "px ui-monospace, Consolas, monospace";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0,0,0,0.6)"; ctx.shadowBlur = 3;
   for (const name in current) {
     const { start, phrase } = current[name], slot = SLOTS[name];
     const shown = Math.min(phrase.length, Math.floor((t - start) / 0.052) + 1);
@@ -443,12 +533,15 @@ function drawPhrases(t, scale, finale) {
     filled++;
     const x = CX + slot.u * heartW * scale;
     const y = heartCY + slot.v * heartH * scale;
+    const text = phrase.slice(0, shown) + (typing ? "_" : "");
     ctx.textAlign = slot.align;
+    ctx.globalAlpha = 0.55 * (1 - 0.28 * finale);
+    ctx.fillStyle = "#000";
+    ctx.fillText(text, x + 1, y + 1);
     ctx.globalAlpha = 0.94 * (1 - 0.28 * finale);
     ctx.fillStyle = colour(slot.tone);
-    ctx.fillText(phrase.slice(0, shown) + (typing ? "_" : ""), x, y);
+    ctx.fillText(text, x, y);
   }
-  ctx.shadowBlur = 0;
   ctx.globalAlpha = 1;
   return filled;
 }
@@ -456,18 +549,15 @@ function drawPhrases(t, scale, finale) {
 function drawCentreWords(t, scale) {
   if (t < 9.5) return;
   const top = heartCY - heartH * 0.02 - heartH * 0.16;
-  let fontSize = 0;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  centrePts.forEach(p => {
+  for (let i = 0; i < centrePts.length; i++) {
+    const p = centrePts[i];
     const k = smooth((t - 9.5 - clamp01((p.y - top) / (heartH * 0.32)) * 0.45) / 0.25);
-    if (k <= 0) return;
+    if (k <= 0) continue;
     const twinkle = 0.9 + 0.1 * Math.sin(t * (2 + p.seed * 3) + p.seed * 40);
-    const x = CX + (p.x - CX) * scale, y = heartCY + (p.y - heartCY) * scale;
-    if (p.size !== fontSize) { fontSize = p.size; ctx.font = "700 " + fontSize + "px ui-monospace, Consolas, monospace"; }
-    ctx.globalAlpha = k * twinkle;
-    ctx.fillStyle = colour(0.96);
-    ctx.fillText(p.char, x, y);
-  });
+    drawGlyph(p.charIdx, 0.96,
+      CX + (p.x - CX) * scale, heartCY + (p.y - heartCY) * scale,
+      p.size, k * twinkle);
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -476,31 +566,27 @@ function drawSparkles(t) {
   const finale = smooth((t - 18.8) / 0.7);
   const amount = Math.max(formation, finale * 0.9);
   if (amount <= 0) return;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  sparkles.forEach(s => {
+  for (let i = 0; i < sparkles.length; i++) {
+    const s = sparkles[i];
     const tw = 0.5 + 0.5 * Math.sin(t * (3 + s.seed * 4) + s.phase);
-    if (tw < 0.55) return;
-    ctx.globalAlpha = amount * (tw - 0.55) * 2 * 0.9;
-    ctx.font = s.size + "px ui-monospace, monospace";
-    ctx.fillStyle = "#fff5f8";
-    ctx.fillText("✦", s.x, s.y);
-  });
+    if (tw < 0.55) continue;
+    drawGlyph(spriteIndex["✦"], 1, s.x, s.y, s.size,
+      amount * (tw - 0.55) * 2 * 0.9);
+  }
   ctx.globalAlpha = 1;
 }
 
 function drawMiniHearts(t) {
   if (t < 18.8) return;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  miniHearts.forEach(m => {
+  for (let i = 0; i < miniHearts.length; i++) {
+    const m = miniHearts[i];
     const age = t - m.spawn;
-    if (age < 0 || age > m.life) return;
-    const x = m.x0 + Math.sin(age * 1.6 + m.phase) * 6;
-    const y = m.y0 - m.vy * age;
-    ctx.globalAlpha = Math.sin(Math.PI * age / m.life) * 0.92;
-    ctx.font = m.size + "px ui-monospace, monospace";
-    ctx.fillStyle = colour(0.88 + m.seed * 0.12);
-    ctx.fillText("♥", x, y);
-  });
+    if (age < 0 || age > m.life) continue;
+    drawGlyph(spriteIndex["♥"], 0.88 + m.seed * 0.12,
+      m.x0 + Math.sin(age * 1.6 + m.phase) * 6,
+      m.y0 - m.vy * age, m.size,
+      Math.sin(Math.PI * age / m.life) * 0.92);
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -539,39 +625,48 @@ function render(t) {
   const presence = smooth((t - 3.3) / 0.8);            // heart has formed
   const finale = smooth((t - 18.8) / 0.9);             // finale glow wave
   const scale = 1 + 0.020 * beat * presence;           // subtle pulse
+  /* per-frame brightness scalars, shared by every glyph */
+  const brightScalars = {
+    toMid: smooth((t - 3.83) / 0.55),
+    toBase: smooth((t - 4.35) / 2.45),
+    dim: 0.55 * smooth((t - 6.8) / 1.4) + 0.45 * smooth((t - 9.5) / 0.8),
+    beatAdd: 0.06 * beat * smooth((t - 3.3) / 0.8),
+    finale,
+  };
 
-  ctx.globalCompositeOperation = "source-over";
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, W, H);
 
-  /* soft pink halo behind the words, then behind the heart */
-  ctx.globalCompositeOperation = "lighter";
-  const glowA = t < 2.3 ? 0.13 * smooth(t / 0.7)
-    : 0.13 * (1 - smooth((t - 2.3) / 1.5)) +
-      (0.09 + 0.03 * beat + 0.10 * finale) * presence;
-  if (glowA > 0.004) {
-    const gy = t < 3.8 ? heartCY - heartH * 0.10 : heartCY;
-    const grad = ctx.createRadialGradient(CX, gy, 0, CX, gy, heartW * 0.78);
-    grad.addColorStop(0, "rgba(255,45,105," + glowA.toFixed(3) + ")");
-    grad.addColorStop(1, "rgba(255,45,105,0)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(CX - heartW * 0.78, gy - heartW * 0.78, heartW * 1.56, heartW * 1.56);
+  /* soft pink halo behind the words, then behind the heart
+     (pre-rendered sprite over black — same look as the old
+     additive gradient, a fraction of the fill cost) */
+  if (qualityTier < 2) {
+    const glowA = t < 2.3 ? 0.13 * smooth(t / 0.7)
+      : 0.13 * (1 - smooth((t - 2.3) / 1.5)) +
+        (0.09 + 0.03 * beat + 0.10 * finale) * presence;
+    if (glowA > 0.004) {
+      const gy = t < 3.8 ? heartCY - heartH * 0.10 : heartCY;
+      const size = heartW * 1.56;
+      ctx.globalAlpha = Math.min(1, glowA);
+      ctx.drawImage(glowSprite, CX - size / 2, gy - size / 2, size, size);
+      ctx.globalAlpha = 1;
+    }
   }
 
   drawDecodeRain(t);
   drawSideRain(t);
 
   /* the glyphs themselves */
-  let revealed = 0, fontSize = 0;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  particles.forEach(p => {
+  let revealed = 0;
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
     let bright, alpha, size;
     const lineBright = p.line === 0 ? 0.90 + p.seed * 0.08 : 0.60 + p.seed * 0.14;
     if (t < 2.3) {
       /* decode: dark silhouette, then the line's colour, top-down */
       const k = smooth((t - p.reveal) / 0.22);
       if (k > 0) revealed++;
-      if (t < p.reveal - 0.12) return;
+      if (t < p.reveal - 0.12) continue;
       bright = lerp(0.16, lineBright, k);
       alpha = lerp(0.28, 0.82, k);
       if (t > 0.7) bright *= 0.95 + 0.05 * Math.sin(t * 6 + p.seed * 40);  // gentle flicker
@@ -583,49 +678,39 @@ function render(t) {
         alpha = 0.92;
         size = p.textSize;
       } else {                                         // flying / just landed
-        bright = lerp(lineBright, heartBright(p, t, beat, finale), easeOut(u));
+        bright = lerp(lineBright, heartBright(p, brightScalars), easeOut(u));
         alpha = 0.95;
         size = lerp(p.textSize, p.heartSize, u);
       }
       revealed = particles.length;
     } else {
-      bright = heartBright(p, t, beat, finale);
+      bright = heartBright(p, brightScalars);
       alpha = 0.52 + p.seed * 0.32;
       size = p.heartSize;
     }
 
     const pos = glyphPos(p, t, scale);
     let x = pos.x, y = pos.y;
-    if (t >= 2.3 && pos.u > 0 && pos.u < 1) {
+    const flying = t >= 2.3 && pos.u > 0 && pos.u < 1;
+    if (flying && qualityTier === 0) {
       /* short fading trails while the glyphs fly */
-      [0.05, 0.10].forEach((back, i) => {
-        const g = glyphPos(p, t - back, scale);
-        ctx.globalAlpha = alpha * (i === 0 ? 0.32 : 0.16);
-        ctx.fillStyle = colour(bright);
-        ctx.font = "700 " + Math.round(size) + "px ui-monospace, Consolas, monospace";
-        ctx.fillText(p.char, g.x, g.y);
-      });
-      fontSize = 0;
+      let g = glyphPos(p, t - 0.05, scale);
+      drawGlyph(p.charIdx, bright, g.x, g.y, size, alpha * 0.32);
+      g = glyphPos(p, t - 0.10, scale);
+      drawGlyph(p.charIdx, bright, g.x, g.y, size, alpha * 0.16);
     } else if (t >= 3.83) {
       x += Math.sin(t * 1.7 + p.phase) * 0.7;          // idle shimmer
       y += Math.cos(t * 1.4 + p.phase) * 0.7;
     }
 
-    const drawSize = Math.round(size);
-    if (drawSize !== fontSize) {
-      fontSize = drawSize;
-      ctx.font = "700 " + fontSize + "px ui-monospace, Consolas, monospace";
-    }
-    ctx.globalAlpha = clamp01(alpha);
-    ctx.fillStyle = colour(bright);
-    ctx.fillText(p.char, x, y);
-    if (p.edge > 0.82 && t >= 3.3) ctx.fillText(p.char, x, y);   // rim glow
-  });
+    drawGlyph(p.charIdx, bright, x, y, size, alpha);
+    if (p.edge > 0.82 && t >= 3.3)                     // rim glow
+      drawGlyph(p.charIdx, bright, x, y, size, alpha);
+  }
   ctx.globalAlpha = 1;
 
   drawCentreWords(t, scale);
 
-  ctx.globalCompositeOperation = "source-over";
   const phraseCount = t >= 6.8 ? drawPhrases(t, scale, finale) : 0;
   drawSparkles(t);
   drawMiniHearts(t);
@@ -639,6 +724,7 @@ function render(t) {
    and otherwise start on the first tap/click anywhere on the page.
    ===================================================================== */
 let audioCtx = null, masterGain = null, nextBarAt = 0, barIndex = 0;
+let audioUnlocked = false;               // a tap/click has happened
 const BAR = 3.6;                                  // seconds per chord
 const CHORDS = [                                  // Am · F · C · G (MIDI notes)
   { bass: 45, tones: [57, 60, 64, 69], melody: [76, 72] },
@@ -707,36 +793,119 @@ function startMusic() {
       masterGain.gain.linearRampToValueAtTime(0.85, audioCtx.currentTime + 2.5); // gentle fade-in
       nextBarAt = audioCtx.currentTime + 0.15;
       setInterval(() => {                                        // look-ahead scheduler
+        /* while the context is suspended (before the first tap, or
+           in the background) its clock is frozen — schedule nothing
+           then, so no stale notes pile up to burst out on resume */
+        if (!audioCtx || audioCtx.state !== "running") return;
+        if (nextBarAt < audioCtx.currentTime + 0.05)
+          nextBarAt = audioCtx.currentTime + 0.08;
         while (nextBarAt < audioCtx.currentTime + 1.2) { scheduleBar(nextBarAt); nextBarAt += BAR; }
       }, 300);
     }
-    audioCtx.resume().catch(() => {});
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().then(() => {
+        if (nextBarAt < audioCtx.currentTime + 0.05)
+          nextBarAt = audioCtx.currentTime + 0.08;
+      }).catch(() => {});
+    }
   } catch (e) { /* no audio available — the animation still plays */ }
 }
-window.addEventListener("pointerdown", startMusic);
-window.addEventListener("keydown", startMusic);
+window.addEventListener("pointerdown", () => { audioUnlocked = true; startMusic(); });
+window.addEventListener("keydown", () => { audioUnlocked = true; startMusic(); });
 startMusic();                                     // try immediately on load;
                                                   // if blocked, first tap starts it
 
-/* ---------- go: black frame, rain, decode… loops forever ---------- */
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-let elapsed = 0, lastFrame = null;
+/* =====================================================================
+   THE CLOCK — wall-clock time, a watchdog, and clean resume.
+
+   The old loop added a capped frame delta (max 0.05s) per frame, so
+   on a phone rendering at, say, 5fps the show advanced at quarter
+   speed and looked frozen. Now t is read straight from
+   performance.now(): however few frames the phone manages, each one
+   shows the correct moment of the 23.8s loop.
+   ===================================================================== */
+let startStamp = null;        // performance.now() when the loop began
+let pausedTotal = 0;          // ms spent hidden (excluded from t)
+let hiddenAt = null;
+let rafId = 0;
+let lastFrameStamp = 0;       // last rAF callback, for the watchdog
+let lastRenderStamp = 0;      // last painted frame (60fps cap)
+let renderMsEma = 8;          // smoothed render cost, for auto-quality
+let framesAtTier = 0;
+let renderErrors = 0;
 
 function frame(now) {
-  requestAnimationFrame(frame);
-  if (lastFrame === null) lastFrame = now;
-  elapsed += Math.min(0.05, (now - lastFrame) / 1000);
-  lastFrame = now;
-  render(elapsed % LOOP);
+  rafId = requestAnimationFrame(frame);   // schedule first: even if a
+                                          // frame throws, the loop lives
+  lastFrameStamp = now;
+  if (startStamp === null) startStamp = now;
+  /* cap at ~60fps: 90/120Hz phones would otherwise paint twice as
+     often as the reel needs, heat up, and throttle */
+  if (lastRenderStamp && now - lastRenderStamp < 15) return;
+  lastRenderStamp = now;
+
+  const t = ((now - startStamp - pausedTotal) / 1000) % LOOP;
+  const renderStart = performance.now();
+  try {
+    render(t < 0 ? t + LOOP : t);
+    renderErrors = 0;
+  } catch (e) {
+    /* never let one bad frame freeze the show: rebuild the scene
+       once and keep going; the clock keeps t correct regardless */
+    if (++renderErrors === 3) { try { build(); } catch (e2) { /* keep looping */ } }
+  }
+  const renderMs = performance.now() - renderStart;
+  renderMsEma = renderMsEma * 0.92 + renderMs * 0.08;
+
+  /* if painting consistently takes too long, shed decoration
+     (DPR, trails, rain, halo) until it fits — scenes unchanged */
+  framesAtTier++;
+  if (qualityTier < 2 && framesAtTier > 90 && renderMsEma > 26) {
+    qualityTier++;
+    framesAtTier = 0;
+    renderMsEma = 8;
+    applyCanvasSize();
+  }
 }
 
-build();
-if (reducedMotion) {
-  render(21);                                     // still finale frame
-} else {
-  render(0);
-  requestAnimationFrame(frame);
+function kickLoop() {
+  cancelAnimationFrame(rafId);
+  lastFrameStamp = performance.now();
+  lastRenderStamp = 0;
+  rafId = requestAnimationFrame(frame);
 }
+
+/* watchdog: if rAF ever stalls while the page is visible (some
+   Android WebViews drop it after rotation / URL-bar transitions),
+   restart it within a second instead of sitting on a frozen frame */
+setInterval(() => {
+  if (document.hidden) return;
+  if (performance.now() - lastFrameStamp > 1500) kickLoop();
+}, 1000);
+
+/* background → foreground: exclude the hidden time so the show
+   resumes where it left off, restart the loop, resume the music */
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    hiddenAt = performance.now();
+  } else {
+    if (hiddenAt !== null) {
+      pausedTotal += performance.now() - hiddenAt;
+      hiddenAt = null;
+    }
+    kickLoop();
+    if (audioCtx && audioUnlocked) startMusic();
+  }
+});
+window.addEventListener("pageshow", kickLoop);
+window.addEventListener("focus", () => {
+  if (!document.hidden && performance.now() - lastFrameStamp > 1500) kickLoop();
+});
+
+/* ---------- go: black frame, rain, decode… loops forever ---------- */
+build();
+render(0);
+kickLoop();
 
 let resizeTimer;
 window.addEventListener("resize", () => {
@@ -744,11 +913,16 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(() => {
     const rect = stage.getBoundingClientRect();
     /* phones fire resize when the browser bar shows/hides — that small
-       height-only change must not rebuild the scene */
+       height-only change must not rebuild the scene (the canvas just
+       stretches a touch, and the clock is unaffected either way) */
     if (Math.abs(rect.width - builtW) <= 2 && Math.abs(rect.height - builtH) <= 140) return;
     build();
-    if (reducedMotion) render(21);
   }, 180);
+});
+window.addEventListener("orientationchange", () => {
+  /* rotation: rebuild once the new size settles, and make sure the
+     frame loop is alive afterwards */
+  setTimeout(() => { build(); kickLoop(); }, 250);
 });
 </script>
 </body>

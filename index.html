@@ -37,27 +37,13 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* tiny hint, only shown while the browser is still blocking
-     the music; it fades away the moment the music starts */
-  .music-hint {
-    position: absolute; left: 0; right: 0;
-    bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
-    text-align: center;
-    font-size: 11px; letter-spacing: .22em;
-    color: rgba(255, 170, 196, 0);
-    pointer-events: none; user-select: none;
-    text-shadow: 0 0 10px rgba(255, 46, 99, .6);
-    transition: color 1.4s ease;
-  }
-  .music-hint.show { color: rgba(255, 170, 196, .55); }
 </style>
 </head>
 <body>
 
   <section class="stage">
     <canvas id="heart" role="img"
-      aria-label="Animation: the words I love you dissolve into a glowing heart made of tiny pink characters. Inside the filled heart, its own characters change and brighten to spell I love you, surrounded by I love you written in many languages."></canvas>
-    <div class="music-hint" id="musicHint" aria-hidden="true">♪&nbsp; TAP FOR MUSIC &nbsp;♪</div>
+      aria-label="Animation: tiny pink characters form the words I love you, then fly together into a glowing filled heart. Inside the heart, its own characters change and brighten to spell I love you."></canvas>
   </section>
 
 <script>
@@ -88,27 +74,16 @@ const canvas = document.getElementById("heart");
 const ctx = canvas.getContext("2d");
 const stage = canvas.parentElement;
 
-/* ---------- the 4 scenes (seconds), looping forever: 23.8s total ---------- */
+/* ---------- the 4 scenes (seconds), looping forever: 19.2s total ----------
+   The ONLY words in the whole animation are “I LOVE YOU” — first big,
+   then glowing inside the filled heart. No other writing, no lyrics. */
 const SCENES = [
-  { name: "phrase", dur: 3.2 },   // “I LOVE YOU” materialises, then dissolves
-  { name: "form",   dur: 3.6 },   // glyphs fly in and assemble the heart
-  { name: "love",   dur: 12.0 },  // words glow inside the heart, 30 languages type out
-  { name: "finale", dur: 5.0 },   // glow wave, rising hearts, loop
+  { name: "phrase", dur: 4.4 },   // glyphs decode into the big “I LOVE YOU”, hold, dissolve
+  { name: "form",   dur: 3.8 },   // glyphs fly with trails and assemble the heart
+  { name: "love",   dur: 6.5 },   // filled heart pulses, “I LOVE YOU” glows inside it
+  { name: "finale", dur: 4.5 },   // glow wave + rising hearts, then loop
 ];
 const LOOP = SCENES.reduce((a, s) => a + s.dur, 0);
-
-/* “I love you” around the world — typed one by one in the love scene */
-const PHRASES = [
-  "আমি তোমাকে ভালোবাসি", "Ti amo", "Te amo", "Je t'aime", "Ich liebe dich",
-  "Eu te amo", "Seni seviyorum", "Wo ai ni 我爱你", "Aishiteru 愛してる",
-  "Saranghae 사랑해", "Ya tebya lyublyu", "Kocham cię", "Szeretlek",
-  "Miluji tě", "Te iubesc", "S'agapo σ'αγαπώ", "Mahal kita",
-  "Anh yêu em", "Saya cinta kamu", "Main tumse pyaar hai",
-  "Dostet daram دوستت دارم", "Uhibbuka أحبك", "Rak khun รักคุณ",
-  "Ik hou van jou", "Jag älskar dig", "Jeg elsker deg",
-  "Rakastan sinua", "Jeg elsker dig", "Ami tomake bhalobashi",
-  "Naan unnai kadhalikkiren",
-];
 
 const GLYPHS = "♥♥love*+xoxo<3·:;";           // characters the heart is built from
 const TEXT_GLYPHS = "ILOVEYOU♥love*+";        // characters the inner words keep changing through
@@ -132,7 +107,7 @@ const colour = brightness => PALETTE[Math.max(0, Math.min(31, (brightness * 31) 
 /* ---------- geometry: rebuilt on resize, fits any screen ---------- */
 let W = 0, H = 0, CX = 0, CY = 0, S = 0;      // S = heart scale in px
 let heartTop = 0, heartBottom = 0;
-let particles = [], textParticles = [], rain = [], slots = [];
+let particles = [], textParticles = [], rain = [];
 let phrasePts = [], centrePts = [];
 
 function shuffled(a) {
@@ -172,81 +147,22 @@ function heartPoints(count) {
   return shuffled(pts);
 }
 
-/* where each language phrase sits: long ones in the space above/below the
-   heart, short ones down the sides (wide screens) or typed over the filled
-   heart itself, clear of the glowing words in the middle */
-function phraseSlots() {
-  const longSlots = [], otherSlots = [];
-  const rowsTop = Math.max(0, Math.min(7, Math.floor((heartTop - 34) / 27)));
-  const rowsBottom = Math.max(0, Math.min(7, Math.floor((H - heartBottom - 30) / 27)));
-  for (let i = 0; i < rowsTop; i++)
-    longSlots.push({ x: CX, y: heartTop - 26 - (rowsTop - 1 - i) * 27, align: "center" });
-  for (let i = 0; i < rowsBottom; i++)
-    longSlots.push({ x: CX, y: heartBottom + 30 + i * 27, align: "center" });
-
-  const marginX = CX - 1.28 * S;                 // empty space beside the heart
-  if (marginX > 140) {
-    for (let y = 56; y < H - 40; y += 32) {
-      otherSlots.push({ x: marginX / 2, y, align: "center" });
-      otherSlots.push({ x: W - marginX / 2, y: y + 16, align: "center" });
-    }
-  }
-
-  /* spots inside the heart fill (away from the centre words) */
-  function insideSlots(needed) {
-    const candidates = [];
-    for (let y = heartTop + 26; y < heartBottom - 16; y += 16)
-      for (let x = Math.max(66, CX - 1.05 * S); x < Math.min(W - 66, CX + 1.05 * S); x += 18) {
-        const nx = (x - CX) / S, ny = (CY - 0.10 * S - y) / S;
-        if (Math.pow(nx * nx + ny * ny - 1, 3) - nx * nx * ny * ny * ny > -0.06) continue;
-        const ex = (x - CX) / (0.72 * S), ey = (y - (CY - 0.14 * S)) / (0.36 * S);
-        if (ex * ex + ey * ey < 1.15) continue;  // keep the centre words clear
-        candidates.push({ x, y, align: "center" });
-      }
-    shuffled(candidates);
-    for (const spacing of [0.66, 0.54, 0.44, 0.34]) {
-      const chosen = [];
-      for (const c of candidates) {
-        if (chosen.length >= needed) break;
-        if (chosen.every(o => Math.abs(o.x - c.x) > spacing * S || Math.abs(o.y - c.y) > 25))
-          chosen.push(c);
-      }
-      if (chosen.length >= needed) return chosen;
-      if (spacing === 0.34) return chosen;
-    }
-    return [];
-  }
-
-  const sorted = [...PHRASES].sort((a, b) => b.length - a.length);
-  const needed = sorted.length - longSlots.length - otherSlots.length;
-  if (needed > 0) otherSlots.push(...insideSlots(needed));
-  shuffled(otherSlots);
-
-  const out = [];
-  sorted.forEach((text, i) => {
-    const slot = i < longSlots.length ? longSlots[i] : otherSlots[i - longSlots.length];
-    if (slot) out.push({ text, chars: Array.from(text), ...slot, order: i });
-  });
-  return out.sort((a, b) => a.order - b.order);   // longest (Bangla) types first
-}
-
 function build() {
   const rect = stage.getBoundingClientRect();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   W = rect.width; H = rect.height; CX = W / 2; CY = H / 2;
-  /* heart fits the screen with a little room for phrases top and bottom */
-  S = Math.min(W * 0.96 / 2.56, H * 0.80 / 2.36);
+  /* heart fills the screen, phone portrait or desktop */
+  S = Math.min(W * 0.96 / 2.56, H * 0.88 / 2.36);
   heartTop = CY - 1.38 * S;
   heartBottom = CY + 0.98 * S;
   canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
 
-  const N = Math.round(Math.max(2300, Math.min(3400, W * H / 260)));
+  const N = Math.round(Math.max(2300, Math.min(4000, W * H / 240)));
   phrasePts = sampleText(["I", "LOVE", "YOU"], Math.min(W / 3.4, H / 3.6), 4, CY);
   centrePts = sampleText(["I LOVE", "YOU"], S * 0.44, Math.max(3, Math.round(S / 42)), CY - 0.14 * S);
   const heartPts = heartPoints(N);
-  slots = phraseSlots();
 
   /* the heart fill — every one of these stays in the heart, always */
   const old = particles;
@@ -311,9 +227,13 @@ function enterScene(index, first) {
   currentScene = index;
   const name = SCENES[index].name;
   if (name === "phrase") {
-    if (first) particles.forEach(p => { p.x = rand(0, W); p.y = rand(0, H); });
+    if (first) {
+      particles.forEach(p => { p.x = rand(0, W); p.y = rand(0, H); });
+      textParticles.forEach(p => { p.x = rand(0, W); p.y = rand(0, H); });
+    }
+    /* scattered glyphs decode into the big words, left → right */
     retarget(particles, (p, i) => phrasePts[i % phrasePts.length],
-             p => (p.tx / W) * 0.28 + Math.random() * 0.18, 0.85);
+             p => (p.tx / W) * 0.5 + Math.random() * 0.25, 1.15);
     /* the word-glyphs melt outward and fade as the giant words form */
     retarget(textParticles, p => ({
       x: p.pt.x + (p.pt.x - CX) * rand(0.5, 1.4),
@@ -364,7 +284,6 @@ canvas.addEventListener("pointerdown", e => {
    Browsers block sound before the first interaction, so we try on load
    and otherwise start on the first tap/click anywhere on the page.
    ===================================================================== */
-const musicHint = document.getElementById("musicHint");
 let audioCtx = null, masterGain = null, nextBarAt = 0, barIndex = 0;
 const BAR = 3.6;                                  // seconds per chord
 const CHORDS = [                                  // Am · F · C · G (MIDI notes)
@@ -436,16 +355,12 @@ function startMusic() {
       while (nextBarAt < audioCtx.currentTime + 1.2) { scheduleBar(nextBarAt); nextBarAt += BAR; }
     }, 300);
   }
-  audioCtx.resume().then(() => {
-    if (audioCtx.state === "running") musicHint.classList.remove("show");
-  }).catch(() => {});
+  audioCtx.resume().catch(() => {});
 }
 window.addEventListener("pointerdown", startMusic);
 window.addEventListener("keydown", startMusic);
-startMusic();                                     // try immediately on load…
-setTimeout(() => {                                // …if still blocked, show the tiny hint
-  if (!audioCtx || audioCtx.state !== "running") musicHint.classList.add("show");
-}, 1000);
+startMusic();                                     // try immediately on load;
+                                                  // if blocked, first tap starts it
 
 /* ---------- main loop: starts on its own, loops forever ---------- */
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -458,7 +373,7 @@ function frame(now) {
   lastFrame = now;
 
   /* reduced motion: rest on the glowing heart instead of animating */
-  const elapsed = reducedMotion ? (3.2 + 3.6 + 6) : (now - startAt) / 1000;
+  const elapsed = reducedMotion ? (4.4 + 3.8 + 3) : (now - startAt) / 1000;  // rest in the love scene
   const loopT = elapsed % LOOP;
   let acc = 0, sceneIdx = 0, sceneT = loopT;
   for (let i = 0; i < SCENES.length; i++) {
@@ -508,21 +423,24 @@ function frame(now) {
       x = CX + (x - CX) * heartScale;
       y = CY + (y - CY) * heartScale;
     }
-    if (scene === "phrase" && sceneT > 2.55) {         // dissolve at the end
-      const d = (sceneT - 2.55) / 0.65;
+    if (scene === "phrase" && sceneT > 3.6) {          // dissolve at the end
+      const d = (sceneT - 3.6) / 0.8;
       x += (x - CX) * d * 0.07; y += (y - CY) * d * 0.07 - d * 12;
     }
     p.x = x; p.y = y;
-    if (Math.random() < 0.002) p.char = pick(GLYPHS);  // occasional flicker
+    /* characters scramble while the big words decode, then settle */
+    if (Math.random() < (scene === "phrase" ? 0.10 : 0.002)) p.char = pick(GLYPHS);
 
     let bright = 0.04 + p.seed * 0.40 + p.edge * 0.30 + beat * 0.08;
+    if (scene === "phrase") bright += 0.10;            // big words burn a little brighter, still pink
     if (scene === "love" || scene === "finale") bright += 0.10;
     if (scene === "finale") bright += 0.55 * Math.exp(-Math.pow((x - waveX) / (W * 0.16), 2));
     let alpha = 0.42 + p.seed * 0.48;
-    if (scene === "phrase") alpha *= smooth(sceneT / 0.5) * (sceneT > 2.55 ? 1 - (sceneT - 2.55) / 0.65 * 0.75 : 1);
+    if (scene === "phrase") alpha *= smooth(sceneT / 0.5) * (sceneT > 3.6 ? 1 - (sceneT - 3.6) / 0.8 * 0.75 : 1);
     alpha *= 1 - (1 - p.dim) * dimAmount;              // soften under the words, stay filled
 
-    if (p.size !== fontSize) { fontSize = p.size; ctx.font = "700 " + fontSize + "px ui-monospace, Consolas, monospace"; }
+    const drawSize = scene === "phrase" ? p.size + 2 : p.size;  // bolder big words
+    if (drawSize !== fontSize) { fontSize = drawSize; ctx.font = "700 " + fontSize + "px ui-monospace, Consolas, monospace"; }
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
     ctx.fillStyle = colour(bright);
     ctx.fillText(p.char, x, y);
@@ -560,27 +478,6 @@ function frame(now) {
     ctx.fillStyle = twinkle > 0.93 ? "#ffffff" : colour(0.90 + twinkle * 0.10);
     ctx.fillText(char, x, y);
   });
-
-  /* “I love you” in 30 languages, typing out one by one */
-  if (scene === "love" || scene === "finale") {
-    const fade = scene === "finale" ? Math.max(0, 1 - sceneT / 1.6) : 1;
-    ctx.font = "700 " + Math.max(10.5, Math.min(13, W / 32)) + "px ui-monospace, Consolas, monospace";
-    ctx.shadowColor = "rgba(0,0,0,0.95)"; ctx.shadowBlur = 7;
-    ctx.fillStyle = "#ffd9e4";
-    slots.forEach((s, i) => {
-      const start = 0.9 + i * 0.30;                    // one phrase every 0.3s
-      const local = scene === "love" ? sceneT - start : 99;
-      if (local < 0) return;
-      const chars = Math.min(s.chars.length, Math.floor(local / 0.045));
-      if (chars <= 0) return;
-      const shown = s.chars.slice(0, chars).join("") + (chars < s.chars.length ? "▌" : "");
-      ctx.globalAlpha = 0.92 * fade;
-      ctx.textAlign = s.align;
-      ctx.fillText(shown, s.x, s.y);
-      ctx.fillText(shown, s.x, s.y);                   // twice = readable over the fill
-    });
-    ctx.shadowBlur = 0; ctx.textAlign = "center";
-  }
 
   /* rising hearts */
   if (scene === "finale" && now > finaleSpawnAt) {
